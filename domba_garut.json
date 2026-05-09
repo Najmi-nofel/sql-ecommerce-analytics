@@ -1,0 +1,63 @@
+{
+"-- CTE Query Portofolio\r\n-- 1. Final transactions only (completed, no return\/cancel)\r\nWITH final_orders AS (\r\n    SELECT\r\n        transaction_id,\r\n        order_id,\r\n        customer_id,\r\n        order_date,\r\n        sku_id\r\n    FROM order_detail\r\n    WHERE is_net = 1        -- 1 = completed transaction, 0 = return\/cancel\r\n), -- 2. Total revenue per customer from final transactions\r\ncustomer_revenue AS ( \r\n    SELECT\r\n        td.customer_id,\r\n        SUM(td.total_paid)::numeric AS lifetime_value\r\n    FROM transaction_detail td\r\n    WHERE EXISTS (\r\n        SELECT 1 FROM final_orders fo\r\n        WHERE fo.transaction_id = td.transaction_id\r\n    )\r\n    GROUP BY td.customer_id\r\n), -- 3. Order-level metrics per customer (order count, dates, unique products)\r\norder_metrics AS ( \r\n    SELECT\r\n        customer_id,\r\n        COUNT(DISTINCT order_id)   AS total_orders,\r\n        MIN(order_date)            AS first_order_date,\r\n        MAX(order_date)            AS last_order_date,\r\n        COUNT(DISTINCT sku_id)     AS unique_products,\r\n        COALESCE(EXTRACT(DAY FROM (MAX(order_date) - MIN(order_date)))::integer, 0) AS customer_lifespan_days\r\n    FROM final_orders\r\n    GROUP BY customer_id\r\n), -- 4. Combine all, compute CLV and annual prediction\r\ncustomer_clv AS ( \r\n    SELECT\r\n        om.customer_id,\r\n        cd.customer_name AS full_name,\r\n        cd.province,\r\n        cd.registration_date,\r\n        om.total_orders,\r\n        COALESCE(cr.lifetime_value, 0)                AS lifetime_value,\r\n        ROUND(CAST(COALESCE(cr.lifetime_value, 0) \/ NULLIF(om.total_orders, 0) AS NUMERIC), 2) AS avg_order_value,\r\n        om.unique_products,\r\n        om.first_order_date,\r\n        om.last_order_date,\r\n        om.customer_lifespan_days,\r\n        -- Predict next-year value: (orders per day) * 365 * avg_order_value\r\n        ROUND(\r\n            CAST(\r\n                (om.total_orders::NUMERIC \/ GREATEST(om.customer_lifespan_days,30))\r\n                * 365\r\n                * (COALESCE(cr.lifetime_value, 0) \/ NULLIF(om.total_orders, 0))\r\n            AS NUMERIC), 2\r\n        ) AS predicted_annual_value\r\n    FROM order_metrics AS om\r\n    LEFT JOIN customer_revenue cr USING (customer_id)\r\n    LEFT JOIN customer_detail cd USING (customer_id)\r\n), -- 5. Classify customers into value tiers based on lifetime_value\r\ncustomer_tiers AS ( \r\n    SELECT *,\r\n        CASE\r\n            WHEN lifetime_value >= 10000000 THEN 'Platinum'   \r\n            WHEN lifetime_value >= 5000000  THEN 'Gold'\r\n            WHEN lifetime_value >= 1000000  THEN 'Silver'\r\n            ELSE 'Bronze'\r\n        END AS value_tier,\r\n        PERCENT_RANK() OVER (ORDER BY lifetime_value) AS revenue_percentile\r\n    FROM customer_clv\r\n    WHERE lifetime_value > 0   -- only customers with completed transactions\r\n) -- 6. Output top 20 customers by lifetime value \r\nSELECT  \r\n\tcustomer_id,\r\n    full_name,\r\n    province,\r\n    value_tier,\r\n    total_orders,\r\n    'Rp ' || REPLACE(TO_CHAR(lifetime_value, 'FM999,999,999,999'), ',', '.') \t\t\t\t\tAS lifetime_value,\r\n    'Rp ' || REPLACE(TO_CHAR(avg_order_value, 'FM999,999,999,999'), ',', '.') \t\t\t\t\tAS avg_order_value,\r\n    customer_lifespan_days,\r\n    'Rp ' || REPLACE(TO_CHAR(COALESCE(predicted_annual_value,0), 'FM999,999,999,999'), ',', '.') AS predicted_annual_value,\r\n    ROUND(revenue_percentile::numeric * 100, 1) AS percentile_rank,\r\n    lifetime_value AS lifetime_value_1\r\nFROM customer_tiers\r\nORDER BY lifetime_value_1 DESC\r\nLIMIT 5": [
+	{
+		"customer_id" : "CUST01304",
+		"full_name" : "Maria Napitupulu",
+		"province" : "DKI Jakarta",
+		"value_tier" : "Platinum",
+		"total_orders" : 7,
+		"lifetime_value" : "Rp 499.112.643",
+		"avg_order_value" : "Rp 71.301.806",
+		"customer_lifespan_days" : 1619,
+		"predicted_annual_value" : "Rp 112.523.851",
+		"percentile_rank" : 100.0
+	},
+	{
+		"customer_id" : "CUST04823",
+		"full_name" : "Salman Yuniar",
+		"province" : "DKI Jakarta",
+		"value_tier" : "Platinum",
+		"total_orders" : 4,
+		"lifetime_value" : "Rp 493.555.439",
+		"avg_order_value" : "Rp 123.388.860",
+		"customer_lifespan_days" : 1555,
+		"predicted_annual_value" : "Rp 115.850.634",
+		"percentile_rank" : 100.0
+	},
+	{
+		"customer_id" : "CUST00471",
+		"full_name" : "Cut Ilsa Firgantoro",
+		"province" : "Kalimantan Timur",
+		"value_tier" : "Platinum",
+		"total_orders" : 6,
+		"lifetime_value" : "Rp 472.429.761",
+		"avg_order_value" : "Rp 78.738.293",
+		"customer_lifespan_days" : 22,
+		"predicted_annual_value" : "Rp 5.747.895.423",
+		"percentile_rank" : 100.0
+	},
+	{
+		"customer_id" : "CUST01532",
+		"full_name" : "Estiono Hidayat",
+		"province" : "DKI Jakarta",
+		"value_tier" : "Platinum",
+		"total_orders" : 3,
+		"lifetime_value" : "Rp 455.131.079",
+		"avg_order_value" : "Rp 151.710.360",
+		"customer_lifespan_days" : 6,
+		"predicted_annual_value" : "Rp 5.537.428.131",
+		"percentile_rank" : 99.9
+	},
+	{
+		"customer_id" : "CUST03398",
+		"full_name" : " Diah Nashiruddin",
+		"province" : "Jawa Timur",
+		"value_tier" : "Platinum",
+		"total_orders" : 1,
+		"lifetime_value" : "Rp 439.110.900",
+		"avg_order_value" : "Rp 439.110.900",
+		"customer_lifespan_days" : 0,
+		"predicted_annual_value" : "Rp 5.342.515.948",
+		"percentile_rank" : 99.9
+	}
+]}
